@@ -1,6 +1,6 @@
 # glance-monitor
 
-Windows 11 x64 向けの常駐リソースモニター (Glance Monitor v0.4)。
+Windows 11 x64 向けの常駐リソースモニター (Glance Monitor v0.5)。
 
 CPU・GPU・メモリ・ディスクの現在の負荷を、クリック透過の小さなウィジェットで表示します。
 

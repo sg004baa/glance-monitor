@@ -37,11 +37,11 @@ namespace GlanceMonitor {
         static readonly Color Hot = Color.FromArgb(255, 191, 113);
         readonly NotifyIcon tray;
         readonly ContextMenuStrip menu;
-        readonly ToolStripMenuItem move, show, full, startAtSignIn, useThisCopy;
+        readonly ToolStripMenuItem disableClickThrough, startAtSignIn, useThisCopy;
         readonly CancellationTokenSource stop = new CancellationTokenSource();
         readonly System.Windows.Forms.Timer statusTimer = new System.Windows.Forms.Timer { Interval = 500 };
         double?[] rates = new double?[4];
-        bool moving, userHidden, autoHide = true, dragging, editingAppearance;
+        bool interactive, dragging, editingAppearance;
         Point grab, dragStart;
         Rectangle resizeStart, resizeArea;
         Corner resizeCorner;
@@ -63,50 +63,31 @@ namespace GlanceMonitor {
                 if (editingAppearance) e.Cancel = true;
                 else RefreshStartupMenu();
             };
-            move = new ToolStripMenuItem("Move / resize widget", null, delegate { BeginMove(); });
-            show = new ToolStripMenuItem("Hide widget", null, delegate {
-                userHidden = !userHidden;
-                if (userHidden && moving) FinishMove();
-                ApplyVisibility();
-            });
-            full = new ToolStripMenuItem("Hide over fullscreen", null, delegate {
-                autoHide = !autoHide; full.Checked = autoHide; ApplyVisibility();
-            }) { Checked = true };
             menu.Items.Add("Appearance...", null, delegate { EditAppearance(); });
-            menu.Items.Add(move);
-            menu.Items.Add(show);
-            menu.Items.Add(full);
+            disableClickThrough = new ToolStripMenuItem("Disable click-through", null, delegate {
+                SetInteractive(!interactive);
+            });
+            menu.Items.Add(disableClickThrough);
             startAtSignIn = new ToolStripMenuItem("Start at sign-in", null, delegate { ChangeStartup(false); });
             useThisCopy = new ToolStripMenuItem("Use this copy at sign-in", null, delegate { ChangeStartup(true); })
                 { Visible = false };
             menu.Items.Add(startAtSignIn);
             menu.Items.Add(useThisCopy);
-            menu.Items.Add("Reset position", null, delegate {
-                if (moving) FinishMove();
-                savedScreen = null; savedRight = savedBottom = 0; Place();
-                Remember();
-            });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Exit", null, delegate { Close(); });
             tray = new NotifyIcon { Icon = SystemIcons.Information, Text = "Glance Monitor", ContextMenuStrip = menu, Visible = true };
-            tray.MouseDoubleClick += delegate {
-                if (editingAppearance) return;
-                userHidden = !userHidden;
-                if (userHidden && moving) FinishMove();
-                ApplyVisibility();
-            };
             LoadPosition();
             Rescale(1);
             Place();
             statusTimer.Tick += delegate { TickWindow(); };
         }
 
-        protected override bool ShowWithoutActivation { get { return !moving; } }
+        protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams {
             get {
                 var cp = base.CreateParams;
                 cp.ExStyle |= ToolWindow | Layered;
-                if (!moving) cp.ExStyle |= Transparent | NoActivate;
+                if (!interactive) cp.ExStyle |= Transparent | NoActivate;
                 return cp;
             }
         }
@@ -176,7 +157,7 @@ namespace GlanceMonitor {
 
         void DrawOverlay(Graphics g, Size size) {
             g.CompositingMode = CompositingMode.SourceCopy;
-            g.Clear(Color.FromArgb(appearance.BackgroundAlpha(moving), 27, 30, 36));
+            g.Clear(Color.FromArgb(appearance.BackgroundAlpha(interactive), 27, 30, 36));
             g.CompositingMode = CompositingMode.SourceOver;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             using (var left = (StringFormat)StringFormat.GenericTypographic.Clone())
@@ -196,7 +177,7 @@ namespace GlanceMonitor {
                         valueFont, n >= 85 ? hotText : valueText, row, right);
                 }
             }
-            if (moving) {
+            if (interactive) {
                 int edge = Math.Max(3, DevicePx(6));
                 int gap = Math.Max(1, DevicePx(2));
                 using (var handle = new SolidBrush(Color.FromArgb(162, 192, 243))) {
@@ -245,7 +226,7 @@ namespace GlanceMonitor {
 
         void EditAppearance() {
             if (editingAppearance) return;
-            if (moving) FinishMove();
+            FinishDrag();
             var initial = appearance;
             var anchor = Bounds;
             var area = Screen.FromRectangle(anchor).WorkingArea;
@@ -290,20 +271,21 @@ namespace GlanceMonitor {
             RenderOverlay();
         }
 
-        void BeginMove() {
-            if (moving) { FinishMove(); return; }
-            userHidden = false;
-            moving = true;
-            resizeCorner = Corner.None;
-            move.Text = "Lock widget";
-            SetClickThrough(false);
+        void SetInteractive(bool enabled) {
+            FinishDrag();
+            interactive = enabled;
+            disableClickThrough.Checked = enabled;
+            SetClickThrough(!enabled);
+            Cursor = enabled ? Cursors.SizeAll : Cursors.Default;
             RenderOverlay();
             ApplyVisibility();
-            Cursor = Cursors.SizeAll;
         }
-        void FinishMove() {
-            // Save dimensions separately from the selected monitor and its DPI-independent position.
-            if (dragging && resizeCorner != Corner.None) {
+
+        void FinishDrag() {
+            if (!dragging) return;
+            dragging = false;
+            Capture = false;
+            if (resizeCorner != Corner.None) {
                 appearance = new Appearance(appearance.Transparency,
                     (int)Math.Round(ClientSize.Width / dpiScale), (int)Math.Round(ClientSize.Height / dpiScale));
                 try {
@@ -314,16 +296,9 @@ namespace GlanceMonitor {
                     WarnSizeNotSaved();
                 }
             }
-            dragging = false;
             resizeCorner = Corner.None;
-            moving = false;
-            Capture = false;
-            SetClickThrough(true);
-            move.Text = "Move / resize widget";
-            Cursor = Cursors.Default;
             PlaceInside(Screen.FromRectangle(Bounds).WorkingArea);
             Remember();
-            ApplyVisibility();
             RenderOverlay();
         }
         void WarnSizeNotSaved() {
@@ -353,7 +328,7 @@ namespace GlanceMonitor {
         }
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
-            if (!moving || e.Button != MouseButtons.Left) return;
+            if (!interactive || e.Button != MouseButtons.Left) return;
             var point = System.Windows.Forms.Cursor.Position;
             grab = new Point(point.X - Left, point.Y - Top);
             dragStart = point;
@@ -381,7 +356,7 @@ namespace GlanceMonitor {
         }
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
-            if (!moving) return;
+            if (!interactive) return;
             if (dragging) UpdateDrag();
             else UpdateCursor(HitCorner(e.Location));
         }
@@ -389,14 +364,14 @@ namespace GlanceMonitor {
             base.OnMouseUp(e);
             if (dragging && e.Button == MouseButtons.Left) {
                 UpdateDrag();
-                FinishMove();
+                FinishDrag();
             }
         }
         protected override void OnMouseCaptureChanged(EventArgs e) {
             base.OnMouseCaptureChanged(e);
-            // Defer the lock so a queued MouseUp can still save the final pointer position.
+            // Defer ending the drag so a queued MouseUp can save the final pointer position.
             if (dragging && !Capture && !Disposing && !IsDisposed && IsHandleCreated)
-                BeginInvoke((Action)(() => { if (dragging && !Capture) FinishMove(); }));
+                BeginInvoke((Action)(() => { if (dragging && !Capture) FinishDrag(); }));
         }
 
         static Screen Rightmost() {
@@ -415,15 +390,16 @@ namespace GlanceMonitor {
             Top = Math.Max(area.Top, Math.Min(Top, area.Bottom - Height));
         }
         void TickWindow() {
-            if (!moving && !Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(Bounds))) Place();
+            if (!dragging && !Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(Bounds))) Place();
             ApplyVisibility();
         }
         void ApplyVisibility() {
-            bool shouldShow = editingAppearance || (!userHidden && (moving || !autoHide || !Native.CoversMonitor(
-                Screen.FromRectangle(Bounds).Bounds, Handle)));
+            bool shouldShow = !Native.CoversMonitor(Screen.FromRectangle(Bounds).Bounds, Handle);
             if (shouldShow && !Visible) Show();
-            if (!shouldShow && Visible) Hide();
-            show.Text = userHidden ? "Show widget" : "Hide widget";
+            if (!shouldShow && Visible) {
+                FinishDrag();
+                Hide();
+            }
         }
         void LoadPosition() {
             try {

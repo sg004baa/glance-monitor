@@ -11,7 +11,7 @@ static class TestAppearance {
     static void Main() {
         Check(new Appearance(0,118,104).BackgroundAlpha(false) == 255, "opaque background");
         Check(new Appearance(100,118,104).BackgroundAlpha(false) == 0, "fully transparent background");
-        Check(new Appearance(100,118,104).BackgroundAlpha(true) == 1, "nearly invisible hit target in move mode");
+        Check(new Appearance(100,118,104).BackgroundAlpha(true) == 1, "nearly invisible hit target when click-through is disabled");
         Check(new Appearance(50,118,104).BackgroundAlpha(false) == 128, "50% transparency rounds normally");
         var malformed = Appearance.Parse(new[] { "bad", "999", "123" });
         Check(malformed.Transparency == Appearance.DefaultTransparency && malformed.Width == Appearance.MaxWidth && malformed.Height == 123,

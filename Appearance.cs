@@ -14,10 +14,10 @@ namespace GlanceMonitor {
             Height = Math.Min(MaxHeight, Math.Max(MinHeight, height));
         }
 
-        internal byte BackgroundAlpha(bool moving) {
-            // Keep blank pixels draggable in move mode, even with the background hidden.
+        internal byte BackgroundAlpha(bool interactive) {
+            // Keep blank pixels draggable when click-through is disabled, even with the background hidden.
             int alpha = (255 * (100 - Transparency) + 50) / 100;
-            return (byte)Math.Max(moving ? 1 : 0, alpha);
+            return (byte)Math.Max(interactive ? 1 : 0, alpha);
         }
 
         internal static Appearance Load(string path) {
