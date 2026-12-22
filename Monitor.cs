@@ -177,15 +177,6 @@ namespace GlanceMonitor {
                         valueFont, n >= 85 ? hotText : valueText, row, right);
                 }
             }
-            if (interactive) {
-                int edge = Math.Max(3, DevicePx(6));
-                int gap = Math.Max(1, DevicePx(2));
-                using (var handle = new SolidBrush(Color.FromArgb(162, 192, 243))) {
-                    foreach (var x in new[] { gap, size.Width - gap - edge })
-                        foreach (var y in new[] { gap, size.Height - gap - edge })
-                            g.FillRectangle(handle, x, y, edge, edge);
-                }
-            }
         }
 
         static bool StartupError(Exception error) {
