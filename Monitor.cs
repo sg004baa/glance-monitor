@@ -36,6 +36,7 @@ namespace GlanceMonitor {
         static readonly Color Value = Color.FromArgb(241, 243, 247);
         static readonly Color Hot = Color.FromArgb(255, 191, 113);
         readonly NotifyIcon tray;
+        readonly Icon appIcon;
         readonly ContextMenuStrip menu;
         readonly ToolStripMenuItem disableClickThrough, startAtSignIn, useThisCopy;
         readonly CancellationTokenSource stop = new CancellationTokenSource();
@@ -75,7 +76,8 @@ namespace GlanceMonitor {
             menu.Items.Add(useThisCopy);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Exit", null, delegate { Close(); });
-            tray = new NotifyIcon { Icon = SystemIcons.Information, Text = "Glance Monitor", ContextMenuStrip = menu, Visible = true };
+            appIcon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            tray = new NotifyIcon { Icon = appIcon ?? SystemIcons.Information, Text = "Glance Monitor", ContextMenuStrip = menu, Visible = true };
             LoadPosition();
             Rescale(1);
             Place();
@@ -435,6 +437,7 @@ namespace GlanceMonitor {
             stop.Cancel();
             tray.Visible = false;
             tray.Dispose();
+            if (appIcon != null) appIcon.Dispose();
             menu.Dispose();
             statusTimer.Dispose();
             if (labelFont != null) labelFont.Dispose();

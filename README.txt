@@ -1,4 +1,4 @@
-Glance Monitor 0.5.1 / Windows x64 試作版
+Glance Monitor 0.5.2 / Windows x64 試作版
 
 1. ZIP を展開して GlanceMonitor.exe を起動します。インストール・管理者権限は不要です。
 2. 初回は横に並んだモニターのいちばん右の作業領域の右下に表示します。
