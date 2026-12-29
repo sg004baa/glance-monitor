@@ -10,6 +10,7 @@ using System.Security;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace GlanceMonitor {
     static class Program {
@@ -44,10 +45,14 @@ namespace GlanceMonitor {
         double?[] rates = new double?[4];
         bool interactive, dragging, editingAppearance;
         Point grab, dragStart;
-        Rectangle resizeStart, resizeArea;
+        Rectangle resizeStart, resizeArea, dragOriginalBounds;
         Corner resizeCorner;
-        string savedScreen;
-        int savedRight, savedBottom;
+        bool dragMoved;
+        int displayGeneration, dragGeneration;
+        volatile bool displayDirty = true;
+        DisplayArea[] displays = new DisplayArea[0];
+        DateTime lastIdentityRead;
+        PositionPreference preferred = PositionPreference.Load(SettingsPath);
         float dpiScale = 1, scale = 1;
         Appearance appearance = Appearance.Load(AppearancePath);
         Font labelFont, valueFont;
@@ -78,7 +83,7 @@ namespace GlanceMonitor {
             menu.Items.Add("Exit", null, delegate { Close(); });
             appIcon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             tray = new NotifyIcon { Icon = appIcon ?? SystemIcons.Information, Text = "Glance Monitor", ContextMenuStrip = menu, Visible = true };
-            LoadPosition();
+            SystemEvents.DisplaySettingsChanged += DisplaySettingsChanged;
             Rescale(1);
             Place();
             statusTimer.Tick += delegate { TickWindow(); };
@@ -219,15 +224,14 @@ namespace GlanceMonitor {
 
         void EditAppearance() {
             if (editingAppearance) return;
-            FinishDrag();
+            FinishDrag(false);
             var initial = appearance;
             var anchor = Bounds;
-            var area = Screen.FromRectangle(anchor).WorkingArea;
             bool applied = false;
             editingAppearance = true;
             ApplyVisibility();
             try {
-                using (var dialog = new AppearanceDialog(initial, a => PreviewAppearance(a, anchor, area))) {
+                using (var dialog = new AppearanceDialog(initial, PreviewAppearance)) {
                     var dialogArea = Screen.FromRectangle(anchor).WorkingArea;
                     dialog.StartPosition = FormStartPosition.Manual;
                     dialog.Location = new Point(dialogArea.Left + Math.Max(0, (dialogArea.Width - dialog.Width) / 2),
@@ -235,7 +239,6 @@ namespace GlanceMonitor {
                     if (dialog.ShowDialog() == DialogResult.OK) {
                         try {
                             dialog.SelectedAppearance.Save(AppearancePath);
-                            Remember();
                             applied = true;
                         } catch (IOException) {
                             ShowSaveError();
@@ -245,7 +248,7 @@ namespace GlanceMonitor {
                     }
                 }
             } finally {
-                if (!applied) PreviewAppearance(initial, anchor, area);
+                if (!applied) PreviewAppearance(initial);
                 editingAppearance = false;
                 ApplyVisibility();
             }
@@ -256,16 +259,14 @@ namespace GlanceMonitor {
                 "Glance Monitor", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
-        void PreviewAppearance(Appearance next, Rectangle anchor, Rectangle area) {
+        void PreviewAppearance(Appearance next) {
+            // Transparency edits do not move the widget or save its position.
             appearance = next;
-            Rescale(dpiScale);
-            Location = new Point(anchor.Right - Width, anchor.Bottom - Height);
-            PlaceInside(area);
             RenderOverlay();
         }
 
         void SetInteractive(bool enabled) {
-            FinishDrag();
+            FinishDrag(false);
             interactive = enabled;
             disableClickThrough.Checked = enabled;
             SetClickThrough(!enabled);
@@ -274,24 +275,35 @@ namespace GlanceMonitor {
             ApplyVisibility();
         }
 
-        void FinishDrag() {
+        void FinishDrag(bool completed) {
             if (!dragging) return;
+            var areas = RefreshDisplays();
+            bool changed = completed && dragMoved && dragGeneration == displayGeneration
+                && dragOriginalBounds != Bounds;
+            bool resizing = resizeCorner != Corner.None;
             dragging = false;
             Capture = false;
-            if (resizeCorner != Corner.None) {
-                appearance = new Appearance(appearance.Transparency,
-                    (int)Math.Round(ClientSize.Width / dpiScale), (int)Math.Round(ClientSize.Height / dpiScale));
-                try {
-                    appearance.Save(AppearancePath);
-                } catch (IOException) {
-                    WarnSizeNotSaved();
-                } catch (UnauthorizedAccessException) {
-                    WarnSizeNotSaved();
+            resizeCorner = Corner.None;
+            if (changed) {
+                var screen = Screen.FromRectangle(Bounds);
+                var target = areas.FirstOrDefault(d => d.Name == screen.DeviceName);
+                if (target != null) {
+                    PlaceInside(target.Work);
+                    if (resizing && ClientSize != dragOriginalBounds.Size) {
+                        appearance = new Appearance(appearance.Transparency,
+                            (int)Math.Round(ClientSize.Width / dpiScale), (int)Math.Round(ClientSize.Height / dpiScale));
+                        try { appearance.Save(AppearancePath); }
+                        catch (IOException) { WarnSizeNotSaved(); }
+                        catch (UnauthorizedAccessException) { WarnSizeNotSaved(); }
+                    }
+                    if (preferred.ShouldRemember(target, dragOriginalBounds, Bounds, resizing))
+                        SavePosition(PositionPreference.Capture(target, Bounds, dpiScale));
                 }
             }
-            resizeCorner = Corner.None;
-            PlaceInside(Screen.FromRectangle(Bounds).WorkingArea);
-            Remember();
+            // Capture loss or a topology change cancels the unfinished drag.
+            // Neither is permission to save an OS-selected fallback location.
+            Rescale(dpiScale);
+            Place();
             RenderOverlay();
         }
         void WarnSizeNotSaved() {
@@ -325,6 +337,10 @@ namespace GlanceMonitor {
             var point = System.Windows.Forms.Cursor.Position;
             grab = new Point(point.X - Left, point.Y - Top);
             dragStart = point;
+            RefreshDisplays();
+            dragGeneration = displayGeneration;
+            dragMoved = false;
+            dragOriginalBounds = Bounds;
             resizeCorner = HitCorner(e.Location);
             resizeStart = Bounds;
             resizeArea = Screen.FromRectangle(Bounds).WorkingArea;
@@ -335,7 +351,8 @@ namespace GlanceMonitor {
         void UpdateDrag() {
             var point = System.Windows.Forms.Cursor.Position;
             if (resizeCorner == Corner.None) {
-                Location = new Point(point.X - grab.X, point.Y - grab.Y);
+                var nextLocation = new Point(point.X - grab.X, point.Y - grab.Y);
+                if (nextLocation != Location) { dragMoved = true; Location = nextLocation; }
                 return;
             }
             var next = ResizeGeometry.Drag(resizeStart, resizeCorner,
@@ -343,6 +360,7 @@ namespace GlanceMonitor {
                 new Size(DevicePx(Appearance.MinWidth), DevicePx(Appearance.MinHeight)),
                 new Size(DevicePx(Appearance.MaxWidth), DevicePx(Appearance.MaxHeight)));
             if (next == Bounds) return;
+            dragMoved = true;
             Bounds = next;
             FitFonts(ClientSize);
             RenderOverlay();
@@ -357,62 +375,80 @@ namespace GlanceMonitor {
             base.OnMouseUp(e);
             if (dragging && e.Button == MouseButtons.Left) {
                 UpdateDrag();
-                FinishDrag();
+                FinishDrag(true);
             }
         }
         protected override void OnMouseCaptureChanged(EventArgs e) {
             base.OnMouseCaptureChanged(e);
             // Defer ending the drag so a queued MouseUp can save the final pointer position.
             if (dragging && !Capture && !Disposing && !IsDisposed && IsHandleCreated)
-                BeginInvoke((Action)(() => { if (dragging && !Capture) FinishDrag(); }));
+                BeginInvoke((Action)(() => { if (dragging && !Capture) FinishDrag(false); }));
         }
 
-        static Screen Rightmost() {
-            return Screen.AllScreens.OrderByDescending(s => s.Bounds.Right)
-                .ThenByDescending(s => s.Bounds.Left).FirstOrDefault() ?? Screen.PrimaryScreen;
+        void DisplaySettingsChanged(object sender, EventArgs e) { displayDirty = true; }
+
+        DisplayArea[] RefreshDisplays() {
+            var screens = Screen.AllScreens;
+            bool changed = displayDirty || screens.Length != displays.Length
+                || screens.Any(s => !displays.Any(d => d.Name == s.DeviceName
+                    && d.Bounds == s.Bounds && d.Work == s.WorkingArea));
+            // A failed device lookup during reconnect must be retried, but
+            // not on every timer tick while the preferred monitor is absent.
+            bool retryIdentity = !String.IsNullOrEmpty(preferred.Identity) && !displays.Any(preferred.Matches)
+                && (DateTime.UtcNow - lastIdentityRead).TotalSeconds >= 5;
+            if (changed || retryIdentity) {
+                displayDirty = false;
+                lastIdentityRead = DateTime.UtcNow;
+                var next = screens.Select(s => new DisplayArea(s.DeviceName,
+                    Native.MonitorIdentity(s.DeviceName), s.Bounds, s.WorkingArea)).ToArray();
+                if (changed || next.Any(n => !displays.Any(d => d.Name == n.Name && d.Identity == n.Identity)))
+                    displayGeneration++;
+                displays = next;
+            }
+            return displays;
+        }
+        void SavePosition(PositionPreference next) {
+            preferred = next;
+            try { preferred.Save(SettingsPath); }
+            catch (IOException) { WarnPositionNotSaved(); }
+            catch (UnauthorizedAccessException) { WarnPositionNotSaved(); }
+        }
+        void WarnPositionNotSaved() {
+            tray.ShowBalloonTip(3000, "Glance Monitor", "The widget position could not be saved.", ToolTipIcon.Warning);
         }
         void Place() {
-            var named = Screen.AllScreens.FirstOrDefault(s => s.DeviceName == savedScreen);
-            var area = (named ?? Rightmost()).WorkingArea;
-            Location = new Point(area.Right - Width - (named == null ? DevicePx(14) : DevicePx(savedRight)),
-                 area.Bottom - Height - (named == null ? DevicePx(14) : DevicePx(savedBottom)));
-            PlaceInside(area);
+            Place(RefreshDisplays());
+        }
+        void Place(DisplayArea[] areas) {
+            var target = preferred.Target(areas);
+            if (target == null) return;
+            var migrated = preferred.BindLegacyIdentity(target);
+            if (!Object.ReferenceEquals(preferred, migrated)) SavePosition(migrated);
+            // Moving across monitors can synchronously deliver WM_DPICHANGED
+            // and change the size. Reapply the anchor with the resulting DPI.
+            for (int i = 0; i < 2; i++) {
+                var next = preferred.Location(target, Size, dpiScale);
+                if (Location == next) break;
+                Location = next;
+            }
         }
         void PlaceInside(Rectangle area) {
             Left = Math.Max(area.Left, Math.Min(Left, area.Right - Width));
             Top = Math.Max(area.Top, Math.Min(Top, area.Bottom - Height));
         }
         void TickWindow() {
-            if (!dragging && !Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(Bounds))) Place();
+            var areas = RefreshDisplays();
+            if (dragging && dragGeneration != displayGeneration) FinishDrag(false);
+            if (!dragging) Place(areas);
             ApplyVisibility();
         }
         void ApplyVisibility() {
             bool shouldShow = !Native.CoversMonitor(Screen.FromRectangle(Bounds).Bounds, Handle);
             if (shouldShow && !Visible) Show();
             if (!shouldShow && Visible) {
-                FinishDrag();
+                FinishDrag(false);
                 Hide();
             }
-        }
-        void LoadPosition() {
-            try {
-                var lines = File.ReadAllLines(SettingsPath);
-                if (lines.Length == 3 && Int32.TryParse(lines[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out savedRight)
-                    && Int32.TryParse(lines[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out savedBottom))
-                    savedScreen = lines[0];
-            } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        }
-        void Remember() {
-            var display = Screen.FromRectangle(Bounds);
-            var area = display.WorkingArea;
-            savedScreen = display.DeviceName;
-            savedRight = (int)Math.Round((area.Right - Right) / dpiScale);
-            savedBottom = (int)Math.Round((area.Bottom - Bottom) / dpiScale);
-            try {
-                Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath));
-                File.WriteAllLines(SettingsPath, new[] { savedScreen,
-                    savedRight.ToString(CultureInfo.InvariantCulture), savedBottom.ToString(CultureInfo.InvariantCulture) });
-            } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
         protected override void WndProc(ref Message msg) {
             if (msg.Msg == 0x02E0 && msg.LParam != IntPtr.Zero) {
@@ -433,6 +469,7 @@ namespace GlanceMonitor {
             base.WndProc(ref msg);
         }
         protected override void OnFormClosed(FormClosedEventArgs e) {
+            SystemEvents.DisplaySettingsChanged -= DisplaySettingsChanged;
             statusTimer.Stop();
             stop.Cancel();
             tray.Visible = false;
@@ -461,6 +498,32 @@ namespace GlanceMonitor {
             return bounds.Left <= screen.Left + g && bounds.Top <= screen.Top + g &&
                    bounds.Right >= screen.Right - g && bounds.Bottom >= screen.Bottom - g;
         }
+        // EDD_GET_DEVICE_INTERFACE_NAME obtains the OS monitor interface,
+        // not the session's changeable DISPLAY number. Mirrored/ambiguous
+        // devices deliberately fall back to the older logical name format.
+        internal static string MonitorIdentity(string screenName) {
+            string identity = null;
+            for (uint index = 0; ; index++) {
+                var device = new DisplayDevice { Size = Marshal.SizeOf(typeof(DisplayDevice)) };
+                if (!EnumDisplayDevicesW(screenName, index, ref device, 1)) break;
+                if ((device.Flags & 1) == 0 || String.IsNullOrEmpty(device.DeviceId)) continue;
+                if (identity != null && !String.Equals(identity, device.DeviceId, StringComparison.OrdinalIgnoreCase))
+                    return null;
+                identity = device.DeviceId;
+            }
+            return identity;
+        }
+        [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+        struct DisplayDevice {
+            internal int Size;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] internal string DeviceName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst=128)] internal string DeviceString;
+            internal uint Flags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst=128)] internal string DeviceId;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst=128)] internal string DeviceKey;
+        }
+        [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+        static extern bool EnumDisplayDevicesW(string name, uint index, ref DisplayDevice device, uint flags);
         [StructLayout(LayoutKind.Sequential)]
         internal struct Rect { public int Left, Top, Right, Bottom; }
         [DllImport("user32.dll", ExactSpelling=true)] internal static extern uint GetDpiForWindow(IntPtr hwnd);

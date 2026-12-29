@@ -4,7 +4,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Glance Monitor")]
 [assembly: AssemblyProduct("Glance Monitor")]
-[assembly: AssemblyVersion("0.5.2.0")]
+[assembly: AssemblyVersion("0.5.3.0")]
 
 namespace GlanceMonitor {
     enum StartupStatus { Off, ThisCopy, OtherCopy, Conflict }
